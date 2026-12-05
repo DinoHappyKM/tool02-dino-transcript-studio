@@ -6,7 +6,7 @@
 import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';
 
 env.allowLocalModels = false;
-env.useBrowserCache = true;
+env.useBrowserCache = typeof caches !== 'undefined';
 if (!self.crossOriginIsolated) env.backends.onnx.wasm.numThreads = 1;
 
 let currentPipeline = null;

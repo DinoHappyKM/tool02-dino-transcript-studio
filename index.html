@@ -18,7 +18,7 @@
     <img class="brand-logo" src="./dinoh-logo.png" alt="DinoH 標誌" width="48" height="48">
     <div class="masthead-title">
       <h1>Dino Transcript Studio</h1>
-      <p>黃嘉偉美學工作室 <span class="app-version">· TOOL02 v0.1.1</span></p>
+      <p>黃嘉偉美學工作室 <span class="app-version">· TOOL02 v0.1.2-rc.2</span></p>
     </div>
     <details class="wide-help">
       <summary>使用大畫面</summary>
@@ -229,6 +229,9 @@
         </div>
         <p id="consistency-detail" class="hint">完成轉錄後，系統會自動逐段核對 <code>transcript.json</code> 與 <code>.srt</code> 的原片時間碼是否 100% 一致。</p>
 
+        <h3>交接給 KMW10</h3>
+        <p>若原片已傳到 ChatGPT，在這裡選手機裡的同一支影片即可。完成轉錄後，只要把這一個檔案傳回原對話。</p>
+        <button type="button" class="primary" id="handoff-json" disabled>下載 KMW10 逐字稿（單一 JSON）</button>
         <div class="export-grid">
           <div class="export-item">
             <h3>繁體逐字稿（.txt）</h3>
@@ -266,10 +269,10 @@
 
       <div class="card">
         <div class="section-head">
-          <h2>交接給 KMW10（第一階段 MVP 手動交接）</h2>
+          <h2>回到原對話</h2>
           <span class="tag">誠實邊界：需手動回傳檔案</span>
         </div>
-        <p class="hint">本階段為獨立手機轉錄工具（MVP），尚未自動推送回 ChatGPT。請下載上方 <strong>.srt</strong> 與 <strong>transcript.json</strong>，連同你的<strong>原始影片</strong>一起上傳至 KMW10 對話，並貼上以下交接口令：</p>
+        <p class="hint">回到已有原片的 KMW10 對話，按「＋」選「檔案」，附上 transcript.json 即可。若下載後頁面關閉，用原瀏覽器重開相同網址，點「恢復」找回結果。</p>
         <textarea id="kmw10-handoff-prompt" rows="5" readonly></textarea>
         <div class="action-row">
           <button type="button" class="secondary" id="copy-handoff-btn" disabled>複製 KMW10 交接口令</button>

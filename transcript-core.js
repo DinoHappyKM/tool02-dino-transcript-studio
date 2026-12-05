@@ -201,7 +201,7 @@ export function mergeChunkSegments(existingSegments, rawChunkSegments, chunkMeta
 
   for (const seg of (rawChunkSegments || [])) {
     const rawText = String(seg.text || '').trim();
-    if (!rawText || isLikelyHallucination(rawText, rmsEnergy)) continue;
+    if (!rawText) continue;
 
     const localStartSec = Array.isArray(seg.timestamp) ? seg.timestamp[0] : seg.start_sec;
     const localEndSec = Array.isArray(seg.timestamp) ? seg.timestamp[1] : seg.end_sec;
@@ -228,7 +228,8 @@ export function mergeChunkSegments(existingSegments, rawChunkSegments, chunkMeta
     const confidence = typeof seg.confidence === 'number' ? Number(seg.confidence.toFixed(3)) : null;
     const needsReview = Boolean(
       seg.needs_review ||
-      (confidence !== null && confidence < 0.72) ||
+      (confidence === null || confidence < 0.72) ||
+      isLikelyHallucination(rawText, rmsEnergy) || localEndSec == null ||
       /[?？]{2,}/.test(textZhTw)
     );
 
@@ -250,7 +251,7 @@ export function mergeChunkSegments(existingSegments, rawChunkSegments, chunkMeta
       const sim = textSimilarity(prev.text_zh_tw, cand.text_zh_tw);
 
       // Deduplicate near-identical overlap text across chunk seam
-      if (nearInTime && sim >= 0.65) {
+      if (!isFirstChunk && overlap > 0 && cand.start_ms < chunkStartMs + overlapMs && nearInTime && sim >= 0.65) {
         if (cand.text_zh_tw.length > prev.text_zh_tw.length) {
           prev.text_original = cand.text_original;
           prev.text_zh_tw = cand.text_zh_tw;
@@ -309,6 +310,7 @@ export function buildTranscriptJson(state) {
     schema_version: '1.0',
     source_id: state.source_id,
     source_filename: state.source_filename,
+    ...(state.source_signature ? { source_signature: state.source_signature } : {}),
     duration_ms: Math.round(Number(state.duration_ms) || 0),
     language: state.language || 'zh-TW',
     engine: {
@@ -407,6 +409,10 @@ export function validateTranscriptConsistency(transcriptObj, srtText) {
     if (srtEnd <= srtStart) {
       errors.push(`SRT 第 ${i + 1} 塊結束時間必須大於開始時間`);
     }
+    if (lines.slice(2).join('\n') !== String(seg.text_zh_tw || seg.text_original || '').trim()) {
+      errors.push(`第 ${i + 1} 段文字與 JSON 不一致`);
+    }
+    if (seg.start_ms < 0 || seg.end_ms > transcriptObj.duration_ms) errors.push('時間碼超出原片');
     if (srtStart !== seg.start_ms || srtEnd !== seg.end_ms) {
       errors.push(`第 ${i + 1} 段時間碼偏移：JSON (${seg.start_ms}..${seg.end_ms}) != SRT (${srtStart}..${srtEnd})`);
     }
@@ -422,4 +428,13 @@ export function validateTranscriptConsistency(transcriptObj, srtText) {
     segmentCount: segs.length,
     srtCount: blocks.length
   };
+}
+
+// Bound memory use even for long phone recordings. The sample is a pairing hint.
+export async function sourceSignature(file) {
+  const n = 65536;
+  const parts = [file.slice(0, n), file.slice(Math.max(n, file.size - n))];
+  const digest = await crypto.subtle.digest('SHA-256', await new Blob(parts).arrayBuffer());
+  return { size: file.size, sample_sha256: Array.from(new Uint8Array(digest),
+    value => value.toString(16).padStart(2, '0')).join('') };
 }

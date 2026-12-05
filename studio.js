@@ -1,5 +1,5 @@
 /**
- * TOOL02｜Dino Transcript Studio — Main UI Controller (v0.1.1)
+ * TOOL02｜Dino Transcript Studio — Main UI Controller (v0.1.2-rc.2)
  */
 
 import {
@@ -13,6 +13,7 @@ import {
   initZhTwConverter,
   mergeChunkSegments,
   generateSourceId,
+  sourceSignature,
   buildTranscriptJson,
   formatSrt,
   formatTxt,
@@ -120,6 +121,7 @@ async function saveCheckpoint() {
       savedAt: new Date().toISOString(),
       source_id: state.source_id,
       source_filename: state.source_filename,
+      source_signature: state.source_signature,
       duration_ms: state.duration_ms,
       language: state.language,
       engine: state.engine,
@@ -133,8 +135,9 @@ async function saveCheckpoint() {
       tx.onerror = () => reject(tx.error);
     });
     db.close();
+    return true;
   } catch {
-    // Non-fatal in private browsing mode
+    return false;
   }
 }
 
@@ -475,6 +478,7 @@ async function startTranscription() {
   state.segments = [];
   state.status = 'running';
   state.duration_ms = 0;
+  state.source_signature = null;
   state.source_filename = state.selectedFile.name;
   state.source_id = generateSourceId(state.selectedFile.name);
   const langChoice = $('language-select').value;
@@ -510,6 +514,7 @@ async function startTranscription() {
 
   try {
     setPhase('音訊解碼中', 'warn');
+    state.source_signature = crypto.subtle ? await sourceSignature(state.selectedFile) : null;
     const audioSource = await prepareAudioSource(state.selectedFile, (msg) => setStatus(msg));
     state.audioSource = audioSource;
     if (state.cancelled) throw new DOMException('已取消', 'AbortError');
@@ -792,6 +797,8 @@ function renderReviewList() {
       const conf = document.createElement('span');
       conf.textContent = `信心 ${Math.round(seg.confidence * 100)}%`;
       meta.append(conf);
+    } else {
+      meta.append('信心未評估');
     }
 
     const reviewToggle = document.createElement('label');
@@ -858,6 +865,7 @@ function batchReplaceProperNoun() {
 // --- Export & Consistency Verification ---
 function refreshExportView() {
   const hasSegs = state.segments.length > 0;
+  $('handoff-json').disabled = true;
   ['dl-txt-btn', 'copy-txt-btn', 'dl-srt-btn', 'copy-srt-btn', 'dl-json-btn', 'copy-json-btn', 'copy-handoff-btn']
     .forEach(id => { $(id).disabled = !hasSegs; });
 
@@ -875,6 +883,7 @@ function refreshExportView() {
   const srtText = formatSrt(state.segments);
   const check = validateTranscriptConsistency(jsonObj, srtText);
 
+  $('handoff-json').disabled = state.status !== 'completed' || !check.valid;
   const badge = $('consistency-badge');
   if (check.valid) {
     badge.textContent = `一致性通過（${check.segmentCount} 段 1:1 吻合）`;
@@ -891,14 +900,7 @@ function refreshExportView() {
   const jsonPretty = JSON.stringify(jsonObj, null, 2);
   $('preview-json').textContent = jsonPretty.slice(0, 6000) + (jsonPretty.length > 6000 ? '\n...（其餘請下載完整檔檢視）' : '');
 
-  const stem = (state.source_filename || 'video').replace(/\.[^.]+$/, '');
-  $('kmw10-handoff-prompt').value =
-`MVD05 + MVD09，我已用 TOOL02（Dino Transcript Studio）完成語音轉錄，並上傳：
-1. 原始影片：${state.source_filename || '（請附上原片）'}
-2. 繁中字幕檔：${stem}.srt
-3. 原片時間碼檔：${stem}_transcript.json（共 ${state.segments.length} 段，總長 ${msToClock(state.duration_ms)}）
-
-請直接沿用這份已核對的原片時間碼，先做故事結構分析（Hook、轉折、高潮、收尾與原片入出點），保留原聲並產出建議分鏡與剪輯方案。`;
+  $('kmw10-handoff-prompt').value = '請使用這個對話中的原片與附上的逐字稿 JSON，集中列出需要核對的專名、數字和語意，再確認剪輯。';
 }
 
 function downloadTextFile(filename, content, mimeType) {
@@ -926,6 +928,11 @@ async function copyToClipboard(text, label) {
 // --- Boot Initialization ---
 async function init() {
   state.caps = detectDeviceCapabilities();
+  if (!window.isSecureContext) {
+    const cloud = $('engine-mode').querySelector('option[value="cloud_fallback"]');
+    cloud.disabled = true;
+    cloud.textContent = '雲端備援需要 HTTPS；此預覽使用本機辨識';
+  }
 
   // Populate device metrics
   const memLabel = state.caps.deviceMemoryGB ? `${state.caps.deviceMemoryGB} GB RAM` : 'RAM 未公開';
@@ -959,6 +966,7 @@ async function init() {
       $('restore-checkpoint-btn').addEventListener('click', () => {
         state.source_id = saved.source_id;
         state.source_filename = saved.source_filename;
+        state.source_signature = saved.source_signature;
         state.duration_ms = saved.duration_ms;
         state.language = saved.language;
         state.engine = saved.engine;
@@ -967,7 +975,7 @@ async function init() {
         updateNavCount();
         renderReviewList();
         refreshExportView();
-        setView('review');
+        setView(saved.status === 'completed' ? 'export' : 'review');
       });
       $('clear-checkpoint-btn').addEventListener('click', async () => {
         await clearCheckpoint();
@@ -1036,6 +1044,15 @@ async function init() {
     renderReviewList();
   });
 
+  $('handoff-json').addEventListener('click', async () => {
+    const data = buildTranscriptJson(state);
+    const check = validateTranscriptConsistency(data, formatSrt(data.segments));
+    if (data.status !== 'completed' || !check.valid) return;
+    const saved = await saveCheckpoint();
+    downloadTextFile('transcript.json', JSON.stringify(data, null, 2), 'application/json');
+    $('export-status').textContent = (saved ? '已在此瀏覽器保存結果。' : '瀏覽器未能保存結果，請確認下載後才關閉。') +
+      '回到原來的 KMW10 對話，按「＋」選擇「檔案」附上 transcript.json。';
+  });
   // Export buttons
   const fileStem = () => (state.source_filename || 'transcript').replace(/\.[^.]+$/, '');
   $('dl-txt-btn').addEventListener('click', () => {

@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'dino-transcript-shell-';
-const CACHE_NAME = CACHE_PREFIX + '0.1.1';
+const CACHE_NAME = CACHE_PREFIX + '0.1.2-rc.2';
 const SHELL = [
   './', './index.html', './studio.css', './studio.js', './audio-decoder.js',
   './whisper-worker.js', './transcript-core.js', './cloud-fallback.js',
