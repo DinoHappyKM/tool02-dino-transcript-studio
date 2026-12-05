@@ -19,3 +19,10 @@ const response=await post(mp3,env.PAIR_SECRET,'audio/mpeg');
 assert.equal(response.status,200);
 await writeFile(destination,JSON.stringify(await response.json()));
 console.log('本機 Worker 契約通過；AI binding 為固定測試回應');
+
+const goodRun=env.AI.run;
+env.AI.run=async()=>{throw Object.assign(new Error('quota'),{status:429})};
+assert.equal((await post(mp3,env.PAIR_SECRET,'audio/mpeg')).status,429);
+env.AI.run=async()=>({segments:[{start:3,end:1,text:'待校對'}]});
+assert.equal((await post(mp3,env.PAIR_SECRET,'audio/mpeg')).status,422);
+env.AI.run=goodRun;
