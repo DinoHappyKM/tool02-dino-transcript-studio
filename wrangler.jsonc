@@ -1,5 +1,5 @@
 {
-  "name": "tool02-personal-transcriber",
+  "name": "tool02-personal-transcriber-v3",
   "main": "worker.mjs",
   "compatibility_date": "2025-08-01",
   "ai": {
