@@ -1,7 +1,7 @@
 const CACHE_PREFIX = 'dino-transcript-shell-';
-const CACHE_NAME = CACHE_PREFIX + '0.1.2-rc.2';
+const CACHE_NAME = CACHE_PREFIX + '0.4.0-rc.1';
 const SHELL = [
-  './', './index.html', './studio.css', './studio.js', './audio-decoder.js',
+  './', './index.html', './studio.css', './studio.js', './listen.js', './media.js', './exchange.js', './audio-decoder.js',
   './whisper-worker.js', './transcript-core.js', './cloud-fallback.js',
   './manifest.webmanifest', './dinoh-logo.png'
 ];

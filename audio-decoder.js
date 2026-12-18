@@ -30,14 +30,14 @@ export function detectDeviceCapabilities() {
   let recommendedReason = '桌機環境，預設採用 whisper-base (q8, ~73 MB) 兼顧繁中準確率與速度。';
   let safeDirectMp4MB = 350;
 
-  if (isIOS) {
-    recommendedModel = 'onnx-community/whisper-tiny';
-    recommendedReason = '偵測為 iOS / Safari，為避免行動分頁記憶體上限閃退，預設採用 whisper-tiny (q8, ~39 MB)。';
-    safeDirectMp4MB = 80;
-  } else if (isMobile || (deviceMemoryGB !== null && deviceMemoryGB <= 4)) {
-    recommendedModel = 'onnx-community/whisper-tiny';
-    recommendedReason = '偵測為行動裝置或低記憶體環境，預設採用 whisper-tiny (q8, ~39 MB) 穩定優先。';
+  const tablet = /iPad/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (tablet) {
+    recommendedReason = 'iPad 預設使用 Whisper base，記憶體不足時可手動選 tiny。';
     safeDirectMp4MB = 120;
+  } else if (isMobile) {
+    recommendedModel = '';
+    recommendedReason = '請先選擇模型。base 約 73 MB，tiny 為低記憶體備援。';
+    safeDirectMp4MB = 80;
   }
 
   return {
@@ -226,7 +226,9 @@ function audioBufferToMono16k(audioBuffer) {
  * Prepare a unified MediaAudioSource with lazy chunk reading.
  * Returns: { durationMs, durationSec, sourceMode, originalSampleRate, getChunk(startSec, endSec), probeEnergy(), dispose() }
  */
-export async function prepareAudioSource(file, onProgress) {
+import { readVideo } from './media.js';
+
+export async function prepareAudioSource(file, onProgress, signal) {
   if (!file) throw new Error('尚未選擇影音檔案。');
   if (file.size === 0) throw new Error('檔案大小為 0 bytes，請確認檔案未損壞。');
 
@@ -255,6 +257,18 @@ export async function prepareAudioSource(file, onProgress) {
     };
   }
 
+  if (file.type.startsWith('video/') || /\.(mp4|mov|m4v)$/i.test(file.name)) {
+    let samples = await readVideo(file, onProgress, signal);
+    if (samples) {
+      const durationSec = samples.length / TARGET_SAMPLE_RATE;
+      return {
+        windows:speechWindows(samples), sourceMode:'video_track', durationSec, durationMs:Math.round(durationSec * 1000),
+        decodeMs:Math.round(performance.now() - t0), estimatedRamMB:Math.ceil(samples.byteLength / 1048576),
+        async getChunk(start,end) { return samples.slice(Math.round(start * TARGET_SAMPLE_RATE), Math.round(end * TARGET_SAMPLE_RATE)); },
+        dispose() { samples = null; }
+      };
+    }
+  }
   // Path 2: Container decode (MP4 / MOV / M4A / MP3 / WEBM / OGG)
   onProgress?.('正在解碼影音音軌並轉為 16 kHz 單聲道轉錄副本…');
   let arrayBuf;
@@ -276,7 +290,7 @@ export async function prepareAudioSource(file, onProgress) {
   } catch (err) {
     await ctx.close().catch(() => {});
     throw new Error(
-      `無法解碼此檔案的音軌（可能沒有音軌、檔案損壞，或瀏覽器不支援此編碼格式）。原始錯誤：${err?.message || 'EncodingError'}`
+      `瀏覽器無法解碼，請檢查編碼或檔案是否完整。可改用從原片 0 秒開始且保留停頓的 WAV／M4A。原始錯誤：${err?.message || 'EncodingError'}`
     );
   }
   // Drop raw container ArrayBuffer reference immediately
@@ -404,4 +418,31 @@ export function encodePcm16kToWavBlob(pcm16k, sampleRate = TARGET_SAMPLE_RATE) {
     view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
   }
   return new Blob([buffer], { type: 'audio/wav' });
+}
+
+// Keep source offsets across long pauses. Only continuous speech needs overlapping windows.
+function speechWindows(samples) {
+  const spans = [];
+  const rate = TARGET_SAMPLE_RATE;
+  const step = rate / 50;
+  let start = null;
+  let end = 0;
+  function flush() {
+    if (start === null) return;
+    const from = Math.max(0, start / rate - 0.24);
+    const to = Math.min(samples.length / rate, end / rate + 0.32);
+    for (const part of planAudioChunks(to - from, 26, 6)) {
+      spans.push({...part, startSec:part.startSec + from, endSec:part.endSec + from,
+        startMs:Math.round((part.startSec + from) * 1000), endMs:Math.round((part.endSec + from) * 1000)});
+    }
+    start = null;
+  }
+  for (let pos = 0; pos < samples.length; pos += step) {
+    if (computeAudioStats(samples.subarray(pos, pos + step)).rms < 0.0012) continue;
+    if (pos - end > 1.5 * rate) flush();
+    start ??= pos;
+    end = pos + step;
+  }
+  flush();
+  return spans;
 }

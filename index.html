@@ -18,7 +18,7 @@
     <img class="brand-logo" src="./dinoh-logo.png" alt="DinoH 標誌" width="48" height="48">
     <div class="masthead-title">
       <h1>Dino Transcript Studio</h1>
-      <p>黃嘉偉美學工作室 <span class="app-version">· TOOL02 v0.1.2-rc.2</span></p>
+      <p>黃嘉偉美學工作室 <span class="app-version">· TOOL02 v0.4.0-rc.1</span></p>
     </div>
     <details class="wide-help">
       <summary>使用大畫面</summary>
@@ -30,7 +30,7 @@
 
   <nav class="workspace-nav" aria-label="工作區">
     <button type="button" data-view="transcribe" aria-pressed="true" aria-controls="transcribe-view">1. 匯入轉錄</button>
-    <button type="button" data-view="review" aria-pressed="false" aria-controls="review-view">2. 校對時間軸 <span id="nav-seg-count" class="badge" hidden>0</span></button>
+    <button type="button" data-view="review" aria-pressed="false" aria-controls="review-view">2. 聽原音・改逐字稿 <span id="nav-seg-count" class="badge" hidden>0</span></button>
     <button type="button" data-view="export" aria-pressed="false" aria-controls="export-view">3. 匯出交接</button>
   </nav>
 
@@ -52,7 +52,7 @@
           <h2>選擇影片或錄音檔</h2>
           <span class="tag">MP4 / MOV / WAV / M4A / MP3</span>
         </div>
-        <p class="hint">免自行轉檔：系統自動建立 16 kHz 單聲道轉錄副本，並保留原始音軌與原片時間碼。</p>
+        <p class="hint">直接選取手機影片或錄音。辨識使用 16 kHz 單聲道副本，校稿播放原音。</p>
 
         <label class="dropzone" id="dropzone" for="media-input">
           <input id="media-input" type="file" accept="video/mp4,video/quicktime,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,audio/mpeg,audio/*,video/*,.mp4,.mov,.wav,.m4a,.mp3">
@@ -85,8 +85,9 @@
           <label id="local-model-wrap">
             本機 Whisper 模型
             <select id="model-select">
-              <option value="onnx-community/whisper-tiny">whisper-tiny（q8 · ~39 MB · iPhone 推薦、最快）</option>
-              <option value="onnx-community/whisper-base" selected>whisper-base（q8 · ~73 MB · 桌機推薦、平衡）</option>
+              <option value="" disabled>請選模型，記憶體不足時可選 tiny</option>
+              <option value="onnx-community/whisper-tiny">whisper-tiny（q8 · ~39 MB · 低記憶體備援）</option>
+              <option value="onnx-community/whisper-base" selected>whisper-base（q8 · ~73 MB · iPad、桌機建議）</option>
               <option value="onnx-community/whisper-small">whisper-small（q8 · ~238 MB · 桌機高精度、較慢）</option>
             </select>
           </label>
@@ -196,23 +197,35 @@
     <section id="review-view" class="view-pane" aria-label="逐字稿與專名校對" hidden>
       <div class="card">
         <div class="section-head">
-          <h2>原片預覽與專名快速校對</h2>
+          <h2>聽原音・改逐字稿</h2>
           <span id="review-summary" class="tag">尚無段落</span>
         </div>
-        <p class="hint">修改文字只會更新繁中欄位（<code>text_zh_tw</code>），<strong>原片時間碼（<code>start_ms</code>／<code>end_ms</code>）鎖定不可偏移</strong>；點任一段落時間碼即可跳轉聽原聲。</p>
+        <p id="review-model" class="caption"></p>
+        <div id="reattach" hidden><label>重新選取原音<input id="original-file" type="file" accept="audio/*,video/*,.mov,.m4a"></label>
+          <p id="pair-status" role="status"></p></div>
+        <div class="play-dock">
 
         <div id="media-preview-box" class="media-preview" hidden>
           <video id="video-player" controls playsinline preload="none" hidden></video>
           <audio id="audio-player" controls preload="none" hidden></audio>
         </div>
 
+        <div class="follow-tools"><span id="now-playing" aria-live="off"></span>
+          <button type="button" id="follow" class="secondary small">回到播放位置</button>
+        </div></div>
+        <details class="proof"><summary>原稿輔助校字</summary>
+          <textarea id="script" rows="4" placeholder="貼上讀稿原文，或從 TOOL01 帶入"></textarea>
+          <button id="compare" class="secondary">比對專名與用字</button>
+          <p id="compare-status" role="status" class="caption">只提示相近的字詞，請重聽後決定是否採用。</p>
+        </details>
+        <details class="proof"><summary>搜尋、取代與待確認</summary>
         <div class="replace-bar">
           <input id="find-input" type="text" placeholder="搜尋錯字或專名（例：黃家偉）">
           <input id="replace-input" type="text" placeholder="替換為正名（例：黃嘉偉）">
           <button type="button" class="secondary" id="replace-all-btn">全部替換</button>
-          <button type="button" class="secondary" id="toggle-review-only-btn" aria-pressed="false">僅看待校對</button>
+          <button type="button" class="secondary" id="toggle-review-only-btn" aria-pressed="false">只看待確認</button>
         </div>
-        <p id="replace-status" class="caption" role="status"></p>
+        <p id="replace-status" class="caption" role="status"></p></details>
 
         <div id="segment-list" class="segment-list">
           <p class="empty-state">尚未產生逐字稿，請先回到「1. 匯入轉錄」完成辨識。</p>
@@ -229,9 +242,10 @@
         </div>
         <p id="consistency-detail" class="hint">完成轉錄後，系統會自動逐段核對 <code>transcript.json</code> 與 <code>.srt</code> 的原片時間碼是否 100% 一致。</p>
 
-        <h3>交接給 KMW10</h3>
-        <p>若原片已傳到 ChatGPT，在這裡選手機裡的同一支影片即可。完成轉錄後，只要把這一個檔案傳回原對話。</p>
-        <button type="button" class="primary" id="handoff-json" disabled>下載 KMW10 逐字稿（單一 JSON）</button>
+        <h3>交接給 KMW10／KMW02</h3>
+        <button type="button" class="primary" id="bundle" disabled>下載剪輯包（原音、JSON、SRT）</button><p id="bundle-status" role="status" class="caption"></p>
+        <p>已提供原片時可單獨下載 JSON。影片交接包內含從 0 秒起的 WAV 音軌，剪畫面仍需同一支原片。</p>
+        <button type="button" class="primary" id="handoff-json" disabled>下載共用時間軸 JSON</button>
         <div class="export-grid">
           <div class="export-item">
             <h3>繁體逐字稿（.txt）</h3>

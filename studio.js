@@ -1,5 +1,5 @@
 /**
- * TOOL02｜Dino Transcript Studio — Main UI Controller (v0.1.2-rc.2)
+ * TOOL02｜Dino Transcript Studio — Main UI Controller (v0.4.0-rc.1)
  */
 
 import {
@@ -23,6 +23,9 @@ import {
 } from './transcript-core.js';
 
 import { CLOUD_PRESETS, transcribeWithCloudFallback } from './cloud-fallback.js';
+
+import { createListener, suggestWords } from './listen.js';
+import { receiveRecording, digest, downloadBundle } from './exchange.js';
 
 const $ = (id) => document.getElementById(id);
 const CHECKPOINT_DB = 'dino_transcript_studio_v1';
@@ -113,21 +116,73 @@ function openCheckpointDb() {
   });
 }
 
-async function saveCheckpoint() {
+const listener = createListener(state);
+const suggestions = new Map();
+let saving = Promise.resolve();
+function saveCheckpoint() {
+  const snapshot = structuredClone({
+    savedAt: new Date().toISOString(), source_id: state.source_id,
+    source_filename: state.source_filename, source_signature: state.source_signature,
+    duration_ms: state.duration_ms, language: state.language, engine: state.engine,
+    status: state.status, segments: state.segments, script: $('script').value,
+    unreliable: state.unreliable
+  });
+  saving = saving.then(() => persist(snapshot));
+  return saving;
+}
+function readyForEditing() {
+  return state.status === 'completed' && !state.unreliable && !!state.source_signature?.sha256 &&
+    state.segments.every(seg => seg.text_zh_tw.trim() && seg.start_ms >= 0 && seg.end_ms <= state.duration_ms);
+}
+function compareScript() {
+  const script = $('script').value.replace(/[\s\p{P}]/gu, '');
+  suggestions.clear();
+  for (const seg of state.segments) {
+    const hints = suggestWords(seg.text_zh_tw, script);
+    if (hints.length) {
+      suggestions.set(seg, hints);
+      seg.needs_review = true;
+    }
+  }
+  $('compare-status').textContent = '找到 ' + suggestions.size + ' 句相近用字，請重聽後自行校正。';
+  if (state.segments.length) saveCheckpoint();
+  renderReviewList();
+}
+$('compare').onclick = compareScript;
+$('original-file').onchange = async event => {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (!file || state.running) return;
+  $('media-input').value = '';
+  const signature = state.source_signature;
+  try {
+    if (!signature?.sha256 || file.size !== signature.size || await digest(file) !== signature.sha256) {
+      throw new Error('找不到相符的原音識別。請選同一份檔案，若已重錄、剪輯或為舊版紀錄，請重新轉錄。');
+    }
+    if (signature !== state.source_signature || state.running) return;
+    handleFileSelect(file, true);
+    renderReviewList();
+    refreshExportView();
+  } catch (error) { $('pair-status').textContent = error.message; }
+};
+$('bundle').onclick = async () => {
+  const json = buildTranscriptJson(state);
+  const srt = formatSrt(json.segments);
+  if (!state.selectedFile || !readyForEditing() || !validateTranscriptConsistency(json,srt).valid) return;
+  $('bundle').disabled = true;
+  $('bundle-status').textContent = '正在核對音檔與時間軸…';
+  try {
+    await downloadBundle(state.selectedFile, json, srt);
+    $('bundle-status').textContent = '已送出下載，請在「檔案」確認 Dino-edit.zip。';
+  } catch (error) { $('bundle-status').textContent = '無法打包。' + error.message; }
+  finally { $('bundle').disabled = !readyForEditing() || !state.selectedFile; }
+};
+
+async function persist(payload) {
   try {
     const db = await openCheckpointDb();
     if (!db) return;
-    const payload = {
-      savedAt: new Date().toISOString(),
-      source_id: state.source_id,
-      source_filename: state.source_filename,
-      source_signature: state.source_signature,
-      duration_ms: state.duration_ms,
-      language: state.language,
-      engine: state.engine,
-      status: state.status,
-      segments: state.segments
-    };
+
     await new Promise((resolve, reject) => {
       const tx = db.transaction(CHECKPOINT_STORE, 'readwrite');
       tx.objectStore(CHECKPOINT_STORE).put(payload, CHECKPOINT_KEY);
@@ -217,6 +272,7 @@ async function inspectModelCache() {
 
 // --- UI Helpers ---
 function setView(next) {
+  if (next !== 'review') listener.stop();
   state.view = next;
   document.querySelectorAll('.workspace-nav button').forEach((btn) => {
     btn.setAttribute('aria-pressed', String(btn.dataset.view === next));
@@ -299,10 +355,24 @@ function checkFileGuardrails(file) {
   }
 }
 
-function handleFileSelect(file) {
+function handleFileSelect(file, restoring = false) {
   showError('');
   if (!file || state.running) return;
   $('resume-card').hidden = true;
+  listener.stop();
+  if (!restoring) {
+    state.reviewOnly = false;
+    $('toggle-review-only-btn').setAttribute('aria-pressed','false');
+    state.segments = [];
+    state.status = 'idle';
+    state.source_signature = null;
+    state.unreliable = false;
+    suggestions.clear();
+    $('script').value = '';
+    $('compare-status').textContent = '';
+    updateNavCount();
+    renderLivePreview();
+  }
   state.selectedFile = file;
   const sizeMB = (file.size / (1024 * 1024)).toFixed(2);
   $('file-meta').textContent = `${file.name}（${sizeMB} MB · ${file.type || '自動偵測格式'}）`;
@@ -471,7 +541,14 @@ async function startTranscription() {
   }
 
   showError('');
+  if (mode === 'browser_local' && !$('model-select').value) {
+    showError('請先選擇 Whisper 模型。');
+    return;
+  }
   state.running = true;
+  state.unreliable = false;
+  suggestions.clear();
+  document.querySelectorAll('.workspace-nav button').forEach(btn => { btn.disabled = true; });
   runControls.forEach(id => { $(id).disabled = true; });
   state.cancelled = false;
   state.abortController = new AbortController();
@@ -515,9 +592,11 @@ async function startTranscription() {
   try {
     setPhase('音訊解碼中', 'warn');
     state.source_signature = crypto.subtle ? await sourceSignature(state.selectedFile) : null;
-    const audioSource = await prepareAudioSource(state.selectedFile, (msg) => setStatus(msg));
+    if (state.source_signature) state.source_signature.sha256 = await digest(state.selectedFile);
+    const audioSource = await prepareAudioSource(state.selectedFile, setStatus, state.abortController.signal);
     state.audioSource = audioSource;
     if (state.cancelled) throw new DOMException('已取消', 'AbortError');
+    if (audioSource.timingUncertain) state.unreliable = true;
     state.duration_ms = audioSource.durationMs;
     state.metrics.decodeMs = audioSource.decodeMs;
     state.metrics.audioSourceMode = audioSource.sourceMode;
@@ -587,7 +666,7 @@ async function startTranscription() {
         device
       };
 
-      const chunks = planAudioChunks(audioSource.durationSec, 26, 6);
+      const chunks = audioSource.windows?.length ? audioSource.windows : planAudioChunks(audioSource.durationSec, 26, 6);
       state.metrics.chunksTotal = chunks.length;
       setPhase('本機辨識中', 'warn');
 
@@ -639,6 +718,8 @@ async function startTranscription() {
           [pcmTransfer.buffer]
         );
 
+        if (audioSource.windows && !res.chunks.length) state.unreliable = true;
+        if (res.chunks.some(item => !Number.isFinite(item.timestamp?.[0]) || !Number.isFinite(item.timestamp?.[1]) || item.timestamp[1] <= item.timestamp[0])) state.unreliable = true;
         totalInferMs += res.elapsedMs;
         totalAudioProcessedMs += res.audioDurationMs;
         state.metrics.chunksProcessed = i + 1;
@@ -692,11 +773,12 @@ async function startTranscription() {
       $('retry-btn').hidden = false;
     } else {
       state.status = 'completed';
+      if ($('script').value.trim()) compareScript();
       await saveCheckpoint();
       setPhase('轉錄完成', 'ok');
       const modeTag = state.metrics.audioSourceMode === 'wav_streaming_slice' ? 'WAV串流切片' : 'WebAudio降採樣';
       setStatus(
-        `轉錄完成！共 ${state.segments.length} 段（原片 ${msToClock(state.duration_ms)}，${modeTag}解碼 ${(state.metrics.decodeMs / 1000).toFixed(2)}s，分段 ${state.metrics.chunksProcessed}/${state.metrics.chunksTotal}，靜音略過 ${state.metrics.chunksSkippedSilence}，總耗時 ${(state.metrics.totalTranscribeMs / 1000).toFixed(1)}s）。請切換至「2. 校對時間軸」或「3. 匯出交接」。`
+        `轉錄完成！共 ${state.segments.length} 段（原片 ${msToClock(state.duration_ms)}，${modeTag}解碼 ${(state.metrics.decodeMs / 1000).toFixed(2)}s，分段 ${state.metrics.chunksProcessed}/${state.metrics.chunksTotal}，靜音略過 ${state.metrics.chunksSkippedSilence}，總耗時 ${(state.metrics.totalTranscribeMs / 1000).toFixed(1)}s）。請切換至「2. 聽原音・改逐字稿」或「3. 匯出交接」。`
       );
       refreshExportView();
     }
@@ -720,6 +802,7 @@ async function startTranscription() {
     }
   } finally {
     state.running = false;
+    document.querySelectorAll('.workspace-nav button').forEach(btn => { btn.disabled = false; });
     runControls.forEach(id => { $(id).disabled = false; });
     $('start-btn').disabled = !state.selectedFile;
     $('cancel-btn').hidden = true;
@@ -743,19 +826,14 @@ function cancelTranscription() {
 }
 
 // --- Review View ---
-function seekPreviewTo(ms) {
-  const sec = Math.max(0, ms / 1000);
-  const v = $('video-player');
-  const a = $('audio-player');
-  const active = !v.hidden ? v : (!a.hidden ? a : null);
-  if (!active) return;
-  active.currentTime = sec;
-  active.play().catch(() => {});
-}
-
 function renderReviewList() {
   const list = $('segment-list');
   const total = state.segments.length;
+  // Show the actual device and model after fallback.
+  $('review-model').textContent = total ? state.engine.model + ' · ' + state.engine.device + (state.unreliable ? ' · 部分時間碼不完整，請重新轉錄' : '') : '';
+  $('reattach').hidden = !total || !!state.selectedFile;
+  $('follow').disabled = !state.selectedFile;
+  $('media-preview-box').hidden = !state.selectedFile;
   const reviewCount = state.segments.filter(s => s.needs_review).length;
   $('review-summary').textContent = total
     ? `共 ${total} 段 · 待校對 ${reviewCount} 段 · 總長 ${msToClock(state.duration_ms)}`
@@ -779,6 +857,7 @@ function renderReviewList() {
   const frag = document.createDocumentFragment();
   for (const seg of visible) {
     const card = document.createElement('article');
+    card.dataset.index = state.segments.indexOf(seg);
     card.className = 'seg-card' + (seg.needs_review ? ' needs-review' : '');
 
     const head = document.createElement('div');
@@ -787,9 +866,10 @@ function renderReviewList() {
     const tcBtn = document.createElement('button');
     tcBtn.type = 'button';
     tcBtn.className = 'seg-tc-btn';
-    tcBtn.textContent = `#${seg.id}  ${msToSrtTimestamp(seg.start_ms)} → ${msToSrtTimestamp(seg.end_ms)}`;
-    tcBtn.title = '點此跳轉原片播放（時間碼已鎖定）';
-    tcBtn.addEventListener('click', () => seekPreviewTo(seg.start_ms));
+    tcBtn.textContent = '▶ 第 ' + seg.id + ' 句 · ' + msToClock(seg.start_ms) + ' – ' + msToClock(seg.end_ms);
+    tcBtn.title = msToSrtTimestamp(seg.start_ms) + ' → ' + msToSrtTimestamp(seg.end_ms);
+    tcBtn.disabled = !state.selectedFile;
+    tcBtn.onclick = () => listener.playLine(seg);
 
     const meta = document.createElement('div');
     meta.className = 'seg-meta';
@@ -812,7 +892,7 @@ function renderReviewList() {
       saveCheckpoint();
     });
     const cbText = document.createElement('span');
-    cbText.textContent = '待校對';
+    cbText.textContent = '待確認';
     reviewToggle.append(cb, cbText);
     meta.append(reviewToggle);
 
@@ -823,6 +903,9 @@ function renderReviewList() {
     orig.textContent = `原文：${seg.text_original}`;
 
     const ta = document.createElement('textarea');
+    ta.addEventListener('focus', () => {
+      if (window.visualViewport && ta.getBoundingClientRect().bottom > window.visualViewport.height) ta.scrollIntoView({block:'center'});
+    });
     ta.className = 'seg-edit';
     ta.rows = 2;
     ta.value = seg.text_zh_tw;
@@ -833,9 +916,15 @@ function renderReviewList() {
     });
 
     card.append(head, orig, ta);
+    if (suggestions.has(seg)) {
+      const note = document.createElement('small');
+      note.textContent = '原稿提示 · ' + suggestions.get(seg).join('、');
+      card.append(note);
+    }
     frag.append(card);
   }
   list.append(frag);
+  listener.highlight();
 }
 
 function batchReplaceProperNoun() {
@@ -866,6 +955,8 @@ function batchReplaceProperNoun() {
 function refreshExportView() {
   const hasSegs = state.segments.length > 0;
   $('handoff-json').disabled = true;
+  $('bundle').disabled = true;
+  $('bundle-status').textContent = '';
   ['dl-txt-btn', 'copy-txt-btn', 'dl-srt-btn', 'copy-srt-btn', 'dl-json-btn', 'copy-json-btn', 'copy-handoff-btn']
     .forEach(id => { $(id).disabled = !hasSegs; });
 
@@ -883,9 +974,19 @@ function refreshExportView() {
   const srtText = formatSrt(state.segments);
   const check = validateTranscriptConsistency(jsonObj, srtText);
 
-  $('handoff-json').disabled = state.status !== 'completed' || !check.valid;
+  $('handoff-json').disabled = !readyForEditing() || !check.valid;
+  $('bundle').disabled = $('handoff-json').disabled || !state.selectedFile;
+  for (const id of ['dl-srt-btn','copy-srt-btn','dl-json-btn','copy-json-btn','copy-handoff-btn']) {
+    $(id).disabled = state.unreliable || !check.valid || state.segments.some(seg => !seg.text_zh_tw.trim());
+  }
+  if ($('handoff-json').disabled) $('bundle-status').textContent = '校對文字、完整音源識別或時間碼尚待確認，請補齊文字或重新轉錄後交接。';
+  else if (!state.selectedFile) $('bundle-status').textContent = '請到第二頁重新選取原音後打包。';
   const badge = $('consistency-badge');
-  if (check.valid) {
+  if (state.unreliable) {
+    badge.textContent = '時間碼待確認';
+    badge.className = 'tag err';
+    $('consistency-detail').textContent = '引擎未回傳完整的句子時間。可保存純文字，請重新轉錄後交接。';
+  } else if (check.valid) {
     badge.textContent = `一致性通過（${check.segmentCount} 段 1:1 吻合）`;
     badge.className = 'tag ok';
     $('consistency-detail').textContent =
@@ -972,10 +1073,13 @@ async function init() {
         state.engine = saved.engine;
         state.status = saved.status;
         state.segments = saved.segments;
+        state.unreliable = !!saved.unreliable;
+        $('script').value = saved.script || '';
+        $('resume-card').hidden = true;
         updateNavCount();
         renderReviewList();
         refreshExportView();
-        setView(saved.status === 'completed' ? 'export' : 'review');
+        setView('review');
       });
       $('clear-checkpoint-btn').addEventListener('click', async () => {
         await clearCheckpoint();
@@ -1047,7 +1151,7 @@ async function init() {
   $('handoff-json').addEventListener('click', async () => {
     const data = buildTranscriptJson(state);
     const check = validateTranscriptConsistency(data, formatSrt(data.segments));
-    if (data.status !== 'completed' || !check.valid) return;
+    if (!readyForEditing() || !check.valid) return;
     const saved = await saveCheckpoint();
     downloadTextFile('transcript.json', JSON.stringify(data, null, 2), 'application/json');
     $('export-status').textContent = (saved ? '已在此瀏覽器保存結果。' : '瀏覽器未能保存結果，請確認下載後才關閉。') +
@@ -1080,6 +1184,7 @@ async function init() {
 }
 
 init();
+receiveRecording(handleFileSelect, state);
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});

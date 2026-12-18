@@ -216,7 +216,7 @@ export function mergeChunkSegments(existingSegments, rawChunkSegments, chunkMeta
     }
 
     const globalStartMs = Math.max(0, Math.min(totalDurationMs - 100, chunkStartMs + localStartMs));
-    const globalEndMs = Math.max(globalStartMs + 100, Math.min(totalDurationMs, chunkStartMs + localEndMs));
+    const globalEndMs = Math.min(chunkEndMs, totalDurationMs, Math.max(globalStartMs + 100, chunkStartMs + localEndMs));
     const midMs = Math.round((globalStartMs + globalEndMs) / 2);
 
     // Seam arbitration: avoid duplicating already-covered audio while never dropping uncovered speech
@@ -336,7 +336,7 @@ export function buildTranscriptJson(state) {
 export function formatSrt(segments) {
   return (segments || [])
     .map((seg, idx) => {
-      const text = String(seg.text_zh_tw || seg.text_original || '').trim();
+      const text = String(seg.text_zh_tw ?? seg.text_original ?? '').trim();
       return `${idx + 1}\n${msToSrtTimestamp(seg.start_ms)} --> ${msToSrtTimestamp(seg.end_ms)}\n${text}`;
     })
     .join('\n\n') + ((segments && segments.length) ? '\n' : '');
@@ -346,11 +346,11 @@ export function formatTxt(segments, includeTimestamps = false) {
   if (!segments || !segments.length) return '';
   if (includeTimestamps) {
     return segments
-      .map(seg => `[${msToClock(seg.start_ms)} - ${msToClock(seg.end_ms)}] ${String(seg.text_zh_tw || seg.text_original || '').trim()}`)
+      .map(seg => `[${msToClock(seg.start_ms)} - ${msToClock(seg.end_ms)}] ${String(seg.text_zh_tw ?? seg.text_original ?? '').trim()}`)
       .join('\n') + '\n';
   }
   return segments
-    .map(seg => String(seg.text_zh_tw || seg.text_original || '').trim())
+    .map(seg => String(seg.text_zh_tw ?? seg.text_original ?? '').trim())
     .join('\n') + '\n';
 }
 
@@ -409,7 +409,7 @@ export function validateTranscriptConsistency(transcriptObj, srtText) {
     if (srtEnd <= srtStart) {
       errors.push(`SRT 第 ${i + 1} 塊結束時間必須大於開始時間`);
     }
-    if (lines.slice(2).join('\n') !== String(seg.text_zh_tw || seg.text_original || '').trim()) {
+    if (lines.slice(2).join('\n') !== String(seg.text_zh_tw ?? seg.text_original ?? '').trim()) {
       errors.push(`第 ${i + 1} 段文字與 JSON 不一致`);
     }
     if (seg.start_ms < 0 || seg.end_ms > transcriptObj.duration_ms) errors.push('時間碼超出原片');

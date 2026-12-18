@@ -669,3 +669,31 @@ progress::-moz-progress-bar { background: var(--gold); }
     height: 38px;
   }
 }
+
+/* Listening workspace */
+#review-view { color:#252420; min-width:0; }
+#review-view .card { background:#fffdf8; min-width:0; }
+.play-dock { position:sticky; top:0; z-index:3; background:#fffdf8; border-bottom:1px solid #dfd6c5; padding:8px 0; }
+.play-dock .media-preview { margin:0; padding:0; background:transparent; }
+.play-dock video { display:block; margin:auto; max-height:min(21dvh,165px); }
+.follow-tools { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; font-size:14px; }
+.proof { margin-top:12px; }
+.proof summary { cursor:pointer; padding:8px 0; }
+.seg-card { display:grid; grid-template-columns:250px minmax(0,1fr); gap:5px 18px; min-width:0; scroll-margin:190px 0 120px; }
+.seg-card[aria-current] { background:#F5EFE2; border-left:4px solid #94773F; }
+.seg-card[aria-current] .seg-meta::before { content:'當前句'; color:#614813; font-weight:bold; }
+.seg-head { grid-row:1 / span 4; align-content:start; }
+.seg-card .seg-tc-btn { min-height:44px; width:100%; text-align:left; font-size:14px; padding:8px; white-space:normal; }
+.seg-card .seg-meta { flex-wrap:wrap; }
+.seg-card .seg-edit { color:#252420; font-size:17px; line-height:1.6; resize:vertical; }
+.seg-card > *, .config-grid > *, .replace-bar > *, .export-item, .view-pane, .card { min-width:0; overflow-wrap:anywhere; }
+#review-view :focus-visible { outline:3px solid #795824; outline-offset:3px; }
+#review-view input, #review-view textarea, select { max-width:100%; font-size:16px; }
+@media(max-width:740px) {
+  .seg-card, .replace-bar { grid-template-columns:minmax(0,1fr); }
+  .seg-head { grid-row:auto; }
+  .play-dock video { max-height:15dvh; }
+  .workspace-nav button { min-width:0; white-space:normal; }
+  .follow-tools button { min-height:44px; }
+}
+@media(max-height:480px) { .play-dock { position:static; } }
