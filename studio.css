@@ -697,3 +697,12 @@ progress::-moz-progress-bar { background: var(--gold); }
   .follow-tools button { min-height:44px; }
 }
 @media(max-height:480px) { .play-dock { position:static; } }
+
+.proof-actions {display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.proof-actions button {min-height:44px}
+.proof-note {grid-column:2;padding:7px 12px;background:#faf1dc;color:#694513;font-size:15px;border-radius:6px}
+.proof-note.fixed {background:#e8f3f6;color:#135066}
+.proof-note.match {background:#edf4ed;color:#315237}
+#compare-status {font-weight:600;color:#59451e}
+
+@media(max-width:760px){.proof-note {grid-column:1/-1}}

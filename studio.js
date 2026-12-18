@@ -1,5 +1,5 @@
 /**
- * TOOL02｜Dino Transcript Studio — Main UI Controller (v0.4.0-rc.1)
+ * TOOL02｜Dino Transcript Studio — Main UI Controller (v0.4.0-rc.2)
  */
 
 import {
@@ -24,7 +24,8 @@ import {
 
 import { CLOUD_PRESETS, transcribeWithCloudFallback } from './cloud-fallback.js';
 
-import { createListener, suggestWords } from './listen.js';
+import { proofread, undoProof } from './proof.js';
+import { createListener } from './listen.js';
 import { receiveRecording, digest, downloadBundle } from './exchange.js';
 
 const $ = (id) => document.getElementById(id);
@@ -117,14 +118,14 @@ function openCheckpointDb() {
 }
 
 const listener = createListener(state);
-const suggestions = new Map();
+let focusProof=false, proofScript=null;
 let saving = Promise.resolve();
 function saveCheckpoint() {
   const snapshot = structuredClone({
     savedAt: new Date().toISOString(), source_id: state.source_id,
     source_filename: state.source_filename, source_signature: state.source_signature,
     duration_ms: state.duration_ms, language: state.language, engine: state.engine,
-    status: state.status, segments: state.segments, script: $('script').value,
+    status: state.status, segments: state.segments, proofScript, script: $('script').value,
     unreliable: state.unreliable
   });
   saving = saving.then(() => persist(snapshot));
@@ -134,21 +135,46 @@ function readyForEditing() {
   return state.status === 'completed' && !state.unreliable && !!state.source_signature?.sha256 &&
     state.segments.every(seg => seg.text_zh_tw.trim() && seg.start_ms >= 0 && seg.end_ms <= state.duration_ms);
 }
-function compareScript() {
-  const script = $('script').value.replace(/[\s\p{P}]/gu, '');
-  suggestions.clear();
-  for (const seg of state.segments) {
-    const hints = suggestWords(seg.text_zh_tw, script);
-    if (hints.length) {
-      suggestions.set(seg, hints);
-      seg.needs_review = true;
-    }
-  }
-  $('compare-status').textContent = '找到 ' + suggestions.size + ' 句相近用字，請重聽後自行校正。';
-  if (state.segments.length) saveCheckpoint();
+function proofStatus() {
+  const rows=state.segments;
+  const count=k=>rows.filter(s=>s.proof?.kind===k).length;
+  const checks=rows.filter(s=>s.proof?.kind==='check' && s.needs_review).length;
+  const active=rows.some(s=>s.proof);
+  $('undo-proof').hidden=!active;
+  $('focus-proof').hidden=!focusProof && !checks;
+  $('focus-proof').textContent=focusProof?'顯示全部字幕':'只看需回聽的 '+checks+' 句';
+  $('compare-status').textContent=active && proofScript!==$('script').value ? '原稿已變更，下方是前次結果，請重新校稿。' : active
+    ? '用字相符 '+count('match')+' 句 · 已修正 '+count('fixed')+' 句 · 建議回聽 '+checks+' 句 · 手改保留 '+rows.filter(s=>s.manual).length+' 句。原音待確認標記另計。'
+    : '貼上原稿後按「一鍵智慧校稿」。';
+}
+function showProof(all=false) {
+  focusProof=!all && !focusProof;
+  state.reviewOnly=false;
+  $('toggle-review-only-btn').setAttribute('aria-pressed','false');
   renderReviewList();
 }
-$('compare').onclick = compareScript;
+$('compare').onclick=()=>{
+  if(!proofread(state.segments,$('script').value)) {
+    $('compare-status').textContent=state.segments.length?'請先貼上有效的原稿文字。':'請先完成語音轉錄。';
+    return;
+  }
+  proofScript=$('script').value; saveCheckpoint(); showProof(true);
+  if(state.segments.every(s=>s.manual)) $('compare-status').textContent='全部為手改或舊版已轉換字幕，已保留。';
+};
+$('focus-proof').onclick=()=>showProof();
+$('undo-proof').onclick=()=>{
+  undoProof(state.segments); saveCheckpoint(); showProof(true);
+  $('compare-status').textContent='已復原本機校稿，保留手動修改。';
+};
+$('script').oninput=()=>{
+  proofStatus();
+  if(state.segments.length) saveCheckpoint();
+};
+function lockEdit(seg) {
+  seg.manual=true;
+  delete seg.proof;
+  proofStatus();
+}
 $('original-file').onchange = async event => {
   const file = event.target.files[0];
   event.target.value = '';
@@ -367,7 +393,7 @@ function handleFileSelect(file, restoring = false) {
     state.status = 'idle';
     state.source_signature = null;
     state.unreliable = false;
-    suggestions.clear();
+    focusProof=false;
     $('script').value = '';
     $('compare-status').textContent = '';
     updateNavCount();
@@ -547,7 +573,7 @@ async function startTranscription() {
   }
   state.running = true;
   state.unreliable = false;
-  suggestions.clear();
+  focusProof=false;
   document.querySelectorAll('.workspace-nav button').forEach(btn => { btn.disabled = true; });
   runControls.forEach(id => { $(id).disabled = true; });
   state.cancelled = false;
@@ -773,7 +799,7 @@ async function startTranscription() {
       $('retry-btn').hidden = false;
     } else {
       state.status = 'completed';
-      if ($('script').value.trim()) compareScript();
+      for (const seg of state.segments) seg.manual=false;
       await saveCheckpoint();
       setPhase('轉錄完成', 'ok');
       const modeTag = state.metrics.audioSourceMode === 'wav_streaming_slice' ? 'WAV串流切片' : 'WebAudio降採樣';
@@ -827,6 +853,7 @@ function cancelTranscription() {
 
 // --- Review View ---
 function renderReviewList() {
+  proofStatus();
   const list = $('segment-list');
   const total = state.segments.length;
   // Show the actual device and model after fallback.
@@ -845,7 +872,7 @@ function renderReviewList() {
     return;
   }
 
-  const visible = state.reviewOnly
+  const visible = focusProof ? state.segments.filter(s=>s.proof?.kind==="check" && s.needs_review) : state.reviewOnly
     ? state.segments.filter(s => s.needs_review)
     : state.segments;
 
@@ -888,6 +915,9 @@ function renderReviewList() {
     cb.checked = Boolean(seg.needs_review);
     cb.addEventListener('change', () => {
       seg.needs_review = cb.checked;
+      seg.reviewEdited=true;
+      proofStatus();
+      $('review-summary').textContent='共 '+total+' 段 · 待校對 '+state.segments.filter(s=>s.needs_review).length+' 段 · 總長 '+msToClock(state.duration_ms);
       card.classList.toggle('needs-review', seg.needs_review);
       saveCheckpoint();
     });
@@ -912,13 +942,16 @@ function renderReviewList() {
     ta.setAttribute('aria-label', `第 ${seg.id} 段繁體中文校對文字`);
     ta.addEventListener('input', () => {
       seg.text_zh_tw = ta.value;
+      lockEdit(seg);
+      card.querySelector('.proof-note')?.remove();
       saveCheckpoint();
     });
 
     card.append(head, orig, ta);
-    if (suggestions.has(seg)) {
+    if (seg.proof) {
       const note = document.createElement('small');
-      note.textContent = '原稿提示 · ' + suggestions.get(seg).join('、');
+      note.className='proof-note '+seg.proof.kind;
+      note.textContent=({fixed:'已修正 · ',match:'',check:'原稿差異 · '})[seg.proof.kind]+seg.proof.note;
       card.append(note);
     }
     frag.append(card);
@@ -939,7 +972,7 @@ function batchReplaceProperNoun() {
     if (seg.text_zh_tw.includes(findStr)) {
       const parts = seg.text_zh_tw.split(findStr);
       hits += parts.length - 1;
-      seg.text_zh_tw = parts.join(replStr);
+      seg.text_zh_tw = parts.join(replStr); seg.manual=true; delete seg.proof;
     }
   }
   if (hits > 0) {
@@ -1073,7 +1106,10 @@ async function init() {
         state.engine = saved.engine;
         state.status = saved.status;
         state.segments = saved.segments;
+        focusProof=false;
+        for(const seg of state.segments) seg.manual ??= seg.text_zh_tw!==seg.text_original;
         state.unreliable = !!saved.unreliable;
+        proofScript=saved.proofScript ?? null;
         $('script').value = saved.script || '';
         $('resume-card').hidden = true;
         updateNavCount();
@@ -1143,7 +1179,7 @@ async function init() {
   // Review controls
   $('replace-all-btn').addEventListener('click', batchReplaceProperNoun);
   $('toggle-review-only-btn').addEventListener('click', () => {
-    state.reviewOnly = !state.reviewOnly;
+    focusProof=false; state.reviewOnly = !state.reviewOnly;
     $('toggle-review-only-btn').setAttribute('aria-pressed', String(state.reviewOnly));
     renderReviewList();
   });

@@ -103,39 +103,3 @@ export function createListener(state) {
   }
   return { stop, highlight, playLine };
 }
-
-// Only compare equal-length passages with strong local context. Never fill a skipped line.
-export function suggestWords(text, script) {
-  const spoken = text.replace(/[\s\p{P}]/gu, '');
-  if (spoken.length < 4 || spoken.length > 220) return [];
-  const candidates = new Set();
-  for (let i = 0; i <= spoken.length - 2; i++) {
-    const pair = spoken.slice(i, i + 2);
-    let pos = script.indexOf(pair);
-    for (let n = 0; n < 40 && pos >= 0; n++) {
-      if (pos >= i) candidates.add(pos - i);
-      pos = script.indexOf(pair, pos + 1);
-    }
-  }
-  let best;
-  let count = Math.min(4, Math.floor(spoken.length * 0.30)) + 1;
-  for (const start of candidates) {
-    const phrase = script.slice(start, start + spoken.length);
-    if (phrase.length !== spoken.length) continue;
-    const differences = [];
-    for (let i = 0; i < spoken.length && differences.length < count; i++) {
-      if (spoken[i] !== phrase[i]) differences.push(i);
-    }
-    if (!differences.length) return [];
-    if (differences.length < count) {
-      count = differences.length;
-      best = { phrase, differences };
-    }
-  }
-  if (!best) return [];
-  return best.differences.map(index => {
-    const start = Math.max(0, index - 2);
-    const end = index + 3;
-    return spoken.slice(start, end) + ' → ' + best.phrase.slice(start, end);
-  });
-}

@@ -18,7 +18,7 @@
     <img class="brand-logo" src="./dinoh-logo.png" alt="DinoH 標誌" width="48" height="48">
     <div class="masthead-title">
       <h1>Dino Transcript Studio</h1>
-      <p>黃嘉偉美學工作室 <span class="app-version">· TOOL02 v0.4.0-rc.1</span></p>
+      <p>黃嘉偉美學工作室 <span class="app-version">· TOOL02 v0.4.0-rc.2</span></p>
     </div>
     <details class="wide-help">
       <summary>使用大畫面</summary>
@@ -213,10 +213,15 @@
         <div class="follow-tools"><span id="now-playing" aria-live="off"></span>
           <button type="button" id="follow" class="secondary small">回到播放位置</button>
         </div></div>
-        <details class="proof"><summary>原稿輔助校字</summary>
+        <details class="proof" open><summary>原稿智慧校對</summary>
           <textarea id="script" rows="4" placeholder="貼上讀稿原文，或從 TOOL01 帶入"></textarea>
-          <button id="compare" class="secondary">比對專名與用字</button>
-          <p id="compare-status" role="status" class="caption">只提示相近的字詞，請重聽後決定是否採用。</p>
+          <div class="proof-actions">
+            <button id="compare" type="button" class="primary">一鍵智慧校稿</button>
+            <button id="focus-proof" type="button" class="secondary" hidden>只看差異</button>
+            <button id="undo-proof" type="button" class="secondary" hidden>復原校稿</button>
+          </div>
+          <p class="caption">在本機比對原稿，只改有上下文支持的常見錯字。保留手動修改與時間碼，不會上傳原稿或重新辨識。</p>
+          <p id="compare-status" role="status" class="caption"></p>
         </details>
         <details class="proof"><summary>搜尋、取代與待確認</summary>
         <div class="replace-bar">
