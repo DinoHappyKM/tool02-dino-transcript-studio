@@ -1,5 +1,5 @@
 /**
- * TOOL02｜Dino Transcript Studio — Main UI Controller (v0.4.0-rc.2)
+ * TOOL02｜Dino Transcript Studio — Main UI Controller (v0.4.0)
  */
 
 import {
